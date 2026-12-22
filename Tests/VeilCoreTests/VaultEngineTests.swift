@@ -211,4 +211,17 @@ final class VaultEngineTests: XCTestCase {
             "Spotlight/Raycast must NOT return files when locked. Found: \(secretSearchLocked.stdout)"
         )
     }
+
+    func testDirectoryMetricsIgnoresMacOSVolumeMetadata() throws {
+        let engine = SparsebundleEngine()
+        let fsevents = targetFolder.appendingPathComponent(".fseventsd", isDirectory: true)
+        try FileManager.default.createDirectory(at: fsevents, withIntermediateDirectories: true)
+        try "fsevent-data".write(to: fsevents.appendingPathComponent("00000001"), atomically: true, encoding: .utf8)
+        try "ds".write(to: targetFolder.appendingPathComponent(".DS_Store"), atomically: true, encoding: .utf8)
+        try "real-data".write(to: targetFolder.appendingPathComponent("doc.txt"), atomically: true, encoding: .utf8)
+
+        let metrics = try engine.directoryMetrics(at: targetFolder)
+        XCTAssertEqual(metrics.fileCount, 1)
+        XCTAssertEqual(metrics.totalBytes, 9)
+    }
 }

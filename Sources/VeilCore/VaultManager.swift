@@ -158,9 +158,32 @@ public final class VaultManager: @unchecked Sendable {
 
     // MARK: - Enroll ("Protect Folder")
 
+    public struct EnrollmentProgress: Equatable, Sendable {
+        public let folderName: String
+        public let stage: String
+        public let copiedBytes: UInt64
+        public let totalBytes: UInt64
+
+        public init(folderName: String, stage: String, copiedBytes: UInt64, totalBytes: UInt64) {
+            self.folderName = folderName
+            self.stage = stage
+            self.copiedBytes = copiedBytes
+            self.totalBytes = totalBytes
+        }
+
+        public var fraction: Double? {
+            guard totalBytes > 0 else { return nil }
+            return min(1.0, Double(copiedBytes) / Double(totalBytes))
+        }
+    }
+
     /// Encrypts an existing folder into an AES-256 APFS sparsebundle, verifies integrity,
     /// clears the original plaintext contents, and leaves a normal stealth folder on disk.
-    public func protectFolder(at folderURL: URL, lockImmediately: Bool = true) throws -> VaultRecord {
+    public func protectFolder(
+        at folderURL: URL,
+        lockImmediately: Bool = true,
+        onProgress: (@Sendable (EnrollmentProgress) -> Void)? = nil
+    ) throws -> VaultRecord {
         try ensureDirectories()
         let standardized = folderURL.standardizedFileURL
         try validateFolderForProtection(standardized)
@@ -184,10 +207,20 @@ public final class VaultManager: @unchecked Sendable {
         var stagingMounted = false
 
         do {
-            // 1. Capture source metrics before migration
+            // 1. Capture source metrics before migration & check available disk space
+            onProgress?(EnrollmentProgress(folderName: record.displayName, stage: "Scanning folder...", copiedBytes: 0, totalBytes: 0))
             let sourceMetrics = try engine.directoryMetrics(at: standardized)
 
+            if let avail = try? vaultsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+               avail > 0,
+               UInt64(avail) < sourceMetrics.totalBytes + 256 * 1024 * 1024 {
+                let needed = ByteCountFormatter.string(fromByteCount: Int64(sourceMetrics.totalBytes), countStyle: .file)
+                let free = ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)
+                throw VeilError.ioError("Not enough free disk space to encrypt safely (need ~\(needed) temporarily, \(free) available).")
+            }
+
             // 2. Create AES-256 APFS sparsebundle
+            onProgress?(EnrollmentProgress(folderName: record.displayName, stage: "Creating encrypted vault...", copiedBytes: 0, totalBytes: sourceMetrics.totalBytes))
             try engine.createEncryptedBundle(
                 at: bundle,
                 volumeName: record.volumeName,
@@ -204,13 +237,31 @@ public final class VaultManager: @unchecked Sendable {
             try SpotlightStealth.excludeFromSpotlight(directory: staging)
             SpotlightStealth.disableVolumeIndexingBestEffort(mountpoint: staging)
 
-            // 5. Copy all contents with ditto (preserves xattrs, permissions, timestamps)
+            // 5. Copy all contents with ditto while reporting real-time O(1) statfs progress
             let sourceItems = try fm.contentsOfDirectory(at: standardized, includingPropertiesForKeys: nil)
             if !sourceItems.isEmpty {
+                let baselineUsed = engine.mountedUsedBytes(at: staging)
+                let pollTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                pollTimer.schedule(deadline: .now(), repeating: .milliseconds(500))
+                let engineCopy = engine
+                pollTimer.setEventHandler {
+                    let currentUsed = engineCopy.mountedUsedBytes(at: staging)
+                    let written = currentUsed >= baselineUsed ? (currentUsed - baselineUsed) : 0
+                    onProgress?(EnrollmentProgress(
+                        folderName: record.displayName,
+                        stage: "Encrypting files...",
+                        copiedBytes: min(written, sourceMetrics.totalBytes),
+                        totalBytes: sourceMetrics.totalBytes
+                    ))
+                }
+                pollTimer.resume()
+                defer { pollTimer.cancel() }
+
                 try engine.copyContents(from: standardized, to: staging)
             }
 
-            // 6. Verify integrity (file count & total byte size)
+            // 6. Verify integrity (file count & total byte size, ignoring macOS volume metadata)
+            onProgress?(EnrollmentProgress(folderName: record.displayName, stage: "Verifying integrity...", copiedBytes: sourceMetrics.totalBytes, totalBytes: sourceMetrics.totalBytes))
             let destMetrics = try engine.directoryMetrics(at: staging)
             guard destMetrics.fileCount == sourceMetrics.fileCount && destMetrics.totalBytes == sourceMetrics.totalBytes else {
                 throw VeilError.verificationFailed(
@@ -219,6 +270,7 @@ public final class VaultManager: @unchecked Sendable {
             }
 
             // 7. Detach staging
+            onProgress?(EnrollmentProgress(folderName: record.displayName, stage: "Finalizing & locking...", copiedBytes: sourceMetrics.totalBytes, totalBytes: sourceMetrics.totalBytes))
             try engine.detach(mountpoint: staging, force: false)
             stagingMounted = false
             try? fm.removeItem(at: staging)

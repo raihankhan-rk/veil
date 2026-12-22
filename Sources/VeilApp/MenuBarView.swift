@@ -13,6 +13,11 @@ struct MenuBarView: View {
             header
             Divider()
 
+            if let progress = state.enrollmentProgress {
+                enrollmentProgressBanner(progress)
+                Divider()
+            }
+
             if let banner = state.statusBanner {
                 bannerView(banner)
                 Divider()
@@ -103,6 +108,35 @@ struct MenuBarView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+
+    private func enrollmentProgressBanner(_ progress: VaultManager.EnrollmentProgress) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Protecting \"\(progress.folderName)\"")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Spacer()
+                if progress.totalBytes > 0 {
+                    Text("\(ByteCountFormatter.string(fromByteCount: Int64(progress.copiedBytes), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(progress.totalBytes), countStyle: .file))")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let fraction = progress.fraction {
+                ProgressView(value: fraction)
+                    .progressViewStyle(.linear)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+            }
+            Text(progress.stage)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.accentColor.opacity(0.06))
     }
 
     private func bannerView(_ banner: AppState.StatusBanner) -> some View {

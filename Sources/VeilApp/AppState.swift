@@ -10,6 +10,7 @@ final class AppState: ObservableObject {
     @Published var settings: VeilSettings
     @Published var busyVaultIDs: Set<UUID> = []
     @Published var isEnrolling = false
+    @Published var enrollmentProgress: VaultManager.EnrollmentProgress?
     @Published var statusBanner: StatusBanner?
     @Published var busyAlertVault: (vault: VaultRecord, processes: [String])?
     @Published var githubTokenConfigured = false
@@ -91,20 +92,32 @@ final class AppState: ObservableObject {
     func protectFolder(at url: URL) {
         guard !isEnrolling else { return }
         isEnrolling = true
+        enrollmentProgress = VaultManager.EnrollmentProgress(
+            folderName: url.lastPathComponent,
+            stage: "Preparing...",
+            copiedBytes: 0,
+            totalBytes: 0
+        )
         statusBanner = nil
 
         let manager = vaultManager
         Task.detached(priority: .userInitiated) {
             do {
-                let record = try manager.protectFolder(at: url, lockImmediately: true)
+                let record = try manager.protectFolder(at: url, lockImmediately: true) { progress in
+                    Task { @MainActor in
+                        self.enrollmentProgress = progress
+                    }
+                }
                 await MainActor.run {
                     self.isEnrolling = false
+                    self.enrollmentProgress = nil
                     self.refresh()
                     self.showBanner("Protected \"\(record.displayName)\" and locked.", isError: false)
                 }
             } catch {
                 await MainActor.run {
                     self.isEnrolling = false
+                    self.enrollmentProgress = nil
                     self.showBanner(error.localizedDescription, isError: true)
                 }
             }

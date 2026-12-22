@@ -6,11 +6,11 @@ public struct SparsebundleEngine: Sendable {
 
     /// Creates an AES-256 encrypted APFS sparsebundle at `bundleURL`.
     /// Sparsebundles only consume disk space for actual stored files (~15 MB empty overhead)
-    /// while supporting up to `maxSize` (default 500g) dynamically.
+    /// while supporting up to `maxSize` (default 2t) dynamically.
     public func createEncryptedBundle(
         at bundleURL: URL,
         volumeName: String = "Data",
-        maxSize: String = "500g",
+        maxSize: String = "2t",
         passphrase: String
     ) throws {
         let result = try ProcessRunner.run(
@@ -139,12 +139,31 @@ public struct SparsebundleEngine: Sendable {
         return names.sorted()
     }
 
-    /// Counts regular files & total byte size recursively (excluding Spotlight sentinel).
+    private static let ignoredMetadataNames: Set<String> = [
+        SpotlightStealth.neverIndexFilename,
+        ".fseventsd",
+        ".Trashes",
+        ".Spotlight-V100",
+        ".TemporaryItems",
+        ".DocumentRevisions-V100",
+        ".DS_Store"
+    ]
+
+    /// Returns bytes currently used on the filesystem mounted at `mountpoint` in O(1) via `statfs`.
+    public func mountedUsedBytes(at mountpoint: URL) -> UInt64 {
+        var fs = statfs()
+        guard statfs(mountpoint.path, &fs) == 0 else { return 0 }
+        let blockSize = UInt64(fs.f_bsize)
+        let usedBlocks = fs.f_blocks >= fs.f_bfree ? (fs.f_blocks - fs.f_bfree) : 0
+        return usedBlocks * blockSize
+    }
+
+    /// Counts regular files & total byte size recursively (excluding macOS volume metadata).
     public func directoryMetrics(at directory: URL) throws -> (fileCount: Int, totalBytes: UInt64) {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey],
             options: []
         ) else {
             throw VeilError.ioError("Unable to enumerate \(directory.path)")
@@ -154,7 +173,11 @@ public struct SparsebundleEngine: Sendable {
         var totalBytes: UInt64 = 0
 
         for case let fileURL as URL in enumerator {
-            if fileURL.lastPathComponent == SpotlightStealth.neverIndexFilename {
+            let name = fileURL.lastPathComponent
+            if Self.ignoredMetadataNames.contains(name) {
+                if (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    enumerator.skipDescendants()
+                }
                 continue
             }
             let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
