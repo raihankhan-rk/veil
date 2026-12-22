@@ -103,6 +103,12 @@ struct SettingsView: View {
                     state.updater.checkForUpdates()
                 }
                 .disabled(!state.updater.canCheckForUpdates)
+
+                if let status = state.updater.updaterStatusMessage {
+                    Text(status)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
             }
 
             Section("Private GitHub Repo Feed") {
