@@ -205,18 +205,22 @@ public final class VaultManager: @unchecked Sendable {
 
         var bundleCreated = false
         var stagingMounted = false
+        var startedMovingFiles = false
 
         do {
             // 1. Capture source metrics before migration & check available disk space
+            //    With streaming file-by-file verified move, we only need headroom for the
+            //    single largest file + 512 MB APFS overhead (not the entire folder size!).
             onProgress?(EnrollmentProgress(folderName: record.displayName, stage: "Scanning folder...", copiedBytes: 0, totalBytes: 0))
             let sourceMetrics = try engine.directoryMetrics(at: standardized)
+            let requiredHeadroom = sourceMetrics.largestFileBytes + 512 * 1024 * 1024
 
             if let avail = try? vaultsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
                avail > 0,
-               UInt64(avail) < sourceMetrics.totalBytes + 256 * 1024 * 1024 {
-                let needed = ByteCountFormatter.string(fromByteCount: Int64(sourceMetrics.totalBytes), countStyle: .file)
+               UInt64(avail) < requiredHeadroom {
+                let needed = ByteCountFormatter.string(fromByteCount: Int64(requiredHeadroom), countStyle: .file)
                 let free = ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)
-                throw VeilError.ioError("Not enough free disk space to encrypt safely (need ~\(needed) temporarily, \(free) available).")
+                throw VeilError.ioError("Not enough free disk space for the largest file in this folder (need ~\(needed) temporarily, \(free) available).")
             }
 
             // 2. Create AES-256 APFS sparsebundle
@@ -233,63 +237,47 @@ public final class VaultManager: @unchecked Sendable {
             try engine.attach(bundleURL: bundle, mountpoint: staging, passphrase: passphrase)
             stagingMounted = true
 
-            // 4. Bake Spotlight exclusion into encrypted volume BEFORE copying user files
+            // 4. Bake Spotlight exclusion into encrypted volume BEFORE moving user files
             try SpotlightStealth.excludeFromSpotlight(directory: staging)
             SpotlightStealth.disableVolumeIndexingBestEffort(mountpoint: staging)
 
-            // 5. Copy all contents with ditto while reporting real-time O(1) statfs progress
-            let sourceItems = try fm.contentsOfDirectory(at: standardized, includingPropertiesForKeys: nil)
-            if !sourceItems.isEmpty {
-                let baselineUsed = engine.mountedUsedBytes(at: staging)
-                let pollTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-                pollTimer.schedule(deadline: .now(), repeating: .milliseconds(500))
-                let engineCopy = engine
-                pollTimer.setEventHandler {
-                    let currentUsed = engineCopy.mountedUsedBytes(at: staging)
-                    let written = currentUsed >= baselineUsed ? (currentUsed - baselineUsed) : 0
-                    onProgress?(EnrollmentProgress(
-                        folderName: record.displayName,
-                        stage: "Encrypting files...",
-                        copiedBytes: min(written, sourceMetrics.totalBytes),
-                        totalBytes: sourceMetrics.totalBytes
-                    ))
-                }
-                pollTimer.resume()
-                defer { pollTimer.cancel() }
-
-                try engine.copyContents(from: standardized, to: staging)
+            // 5. Stream files one-by-one into encrypted volume (verifies each file before freeing original)
+            startedMovingFiles = true
+            let moveResult = try engine.streamingMoveContents(
+                from: standardized,
+                to: staging,
+                totalBytes: sourceMetrics.totalBytes
+            ) { copiedBytes, copiedFiles in
+                onProgress?(EnrollmentProgress(
+                    folderName: record.displayName,
+                    stage: "Encrypting \(copiedFiles) / \(sourceMetrics.fileCount) files...",
+                    copiedBytes: copiedBytes,
+                    totalBytes: sourceMetrics.totalBytes
+                ))
             }
 
-            // 6. Verify integrity (file count & total byte size, ignoring macOS volume metadata)
-            onProgress?(EnrollmentProgress(folderName: record.displayName, stage: "Verifying integrity...", copiedBytes: sourceMetrics.totalBytes, totalBytes: sourceMetrics.totalBytes))
-            let destMetrics = try engine.directoryMetrics(at: staging)
-            guard destMetrics.fileCount == sourceMetrics.fileCount && destMetrics.totalBytes == sourceMetrics.totalBytes else {
+            guard moveResult.movedFiles == sourceMetrics.fileCount && moveResult.movedBytes == sourceMetrics.totalBytes else {
                 throw VeilError.verificationFailed(
-                    "Expected \(sourceMetrics.fileCount) files (\(sourceMetrics.totalBytes) bytes), copied \(destMetrics.fileCount) files (\(destMetrics.totalBytes) bytes)."
+                    "Expected \(sourceMetrics.fileCount) files (\(sourceMetrics.totalBytes) bytes), moved \(moveResult.movedFiles) files (\(moveResult.movedBytes) bytes)."
                 )
             }
 
-            // 7. Detach staging
+            // 6. Detach staging
             onProgress?(EnrollmentProgress(folderName: record.displayName, stage: "Finalizing & locking...", copiedBytes: sourceMetrics.totalBytes, totalBytes: sourceMetrics.totalBytes))
             try engine.detach(mountpoint: staging, force: false)
             stagingMounted = false
             try? fm.removeItem(at: staging)
 
-            // 8. Clear original plaintext contents inside the folder (preserving the folder itself)
-            for item in sourceItems {
-                try fm.removeItem(at: item)
-            }
-
-            // 9. Keep underlying folder excluded from Spotlight & completely ordinary in Finder
+            // 7. Keep underlying folder excluded from Spotlight & completely ordinary in Finder
             try SpotlightStealth.excludeFromSpotlight(directory: standardized)
             SpotlightStealth.ensureNormalAppearance(folder: standardized)
 
-            // 10. Persist vault record
+            // 8. Persist vault record
             var vaults = loadVaults()
             vaults.append(record)
             try saveVaults(vaults)
 
-            // 11. Optionally mount right away if caller requested unlocked state
+            // 9. Optionally mount right away if caller requested unlocked state
             if !lockImmediately {
                 try engine.attach(bundleURL: bundle, mountpoint: standardized, passphrase: passphrase)
                 try SpotlightStealth.excludeFromSpotlight(directory: standardized)
@@ -298,7 +286,10 @@ public final class VaultManager: @unchecked Sendable {
 
             return record
         } catch {
-            // Rollback safely without touching original folder
+            // Lossless rollback: if any files were already streamed into staging, stream them back first!
+            if stagingMounted && startedMovingFiles {
+                _ = try? engine.streamingMoveContents(from: staging, to: standardized, totalBytes: 0)
+            }
             if stagingMounted {
                 try? engine.detach(mountpoint: staging, force: true)
             }

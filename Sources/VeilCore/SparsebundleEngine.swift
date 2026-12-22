@@ -158,12 +158,12 @@ public struct SparsebundleEngine: Sendable {
         return usedBlocks * blockSize
     }
 
-    /// Counts regular files & total byte size recursively (excluding macOS volume metadata).
-    public func directoryMetrics(at directory: URL) throws -> (fileCount: Int, totalBytes: UInt64) {
+    /// Counts regular files, total bytes, and single largest file size recursively (excluding macOS volume metadata).
+    public func directoryMetrics(at directory: URL) throws -> (fileCount: Int, totalBytes: UInt64, largestFileBytes: UInt64) {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey],
             options: []
         ) else {
             throw VeilError.ioError("Unable to enumerate \(directory.path)")
@@ -171,6 +171,7 @@ public struct SparsebundleEngine: Sendable {
 
         var count = 0
         var totalBytes: UInt64 = 0
+        var largestFileBytes: UInt64 = 0
 
         for case let fileURL as URL in enumerator {
             let name = fileURL.lastPathComponent
@@ -180,13 +181,158 @@ public struct SparsebundleEngine: Sendable {
                 }
                 continue
             }
-            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            if values.isSymbolicLink == true {
+                continue
+            }
             if values.isRegularFile == true {
+                let size = UInt64(values.fileSize ?? 0)
                 count += 1
-                totalBytes += UInt64(values.fileSize ?? 0)
+                totalBytes += size
+                if size > largestFileBytes {
+                    largestFileBytes = size
+                }
             }
         }
 
-        return (count, totalBytes)
+        return (count, totalBytes, largestFileBytes)
+    }
+
+    /// Streams contents from `source` to `destination` file-by-file, verifying each file's exact byte size
+    /// before immediately deleting the source copy. Only requires temporary free disk space equal to the
+    /// single largest file plus APFS metadata overhead.
+    public func streamingMoveContents(
+        from source: URL,
+        to destination: URL,
+        totalBytes: UInt64,
+        onProgress: (@Sendable (_ copiedBytes: UInt64, _ copiedFiles: Int) -> Void)? = nil
+    ) throws -> (movedFiles: Int, movedBytes: UInt64) {
+        let fm = FileManager.default
+        let sourceRoot = source.standardizedFileURL.path
+        let prefix = sourceRoot.hasSuffix("/") ? sourceRoot : sourceRoot + "/"
+
+        guard let enumerator = fm.enumerator(
+            at: source,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: []
+        ) else {
+            throw VeilError.ioError("Unable to enumerate \(source.path)")
+        }
+
+        var directories: [(relPath: String, url: URL)] = []
+        var files: [(relPath: String, url: URL, size: UInt64)] = []
+        var symlinks: [(relPath: String, url: URL)] = []
+
+        for case let itemURL as URL in enumerator {
+            let name = itemURL.lastPathComponent
+            if Self.ignoredMetadataNames.contains(name) {
+                if (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+
+            let itemPath = itemURL.standardizedFileURL.path
+            guard itemPath.hasPrefix(prefix) else { continue }
+            let relPath = String(itemPath.dropFirst(prefix.count))
+            if relPath.isEmpty { continue }
+
+            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            if values.isSymbolicLink == true {
+                symlinks.append((relPath, itemURL))
+            } else if values.isDirectory == true {
+                directories.append((relPath, itemURL))
+            } else if values.isRegularFile == true {
+                files.append((relPath, itemURL, UInt64(values.fileSize ?? 0)))
+            }
+        }
+
+        // 1. Recreate directory hierarchy in destination
+        for dir in directories {
+            let dstDir = destination.appendingPathComponent(dir.relPath, isDirectory: true)
+            if !fm.fileExists(atPath: dstDir.path) {
+                try fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
+            }
+        }
+
+        // 2. Move symlinks without following targets
+        for sym in symlinks {
+            let dstSym = destination.appendingPathComponent(sym.relPath)
+            let parent = dstSym.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parent.path) {
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
+            if fm.fileExists(atPath: dstSym.path) {
+                try fm.removeItem(at: dstSym)
+            }
+            let target = try fm.destinationOfSymbolicLink(atPath: sym.url.path)
+            try fm.createSymbolicLink(atPath: dstSym.path, withDestinationPath: target)
+            try fm.removeItem(at: sym.url)
+        }
+
+        // 3. Stream regular files one-by-one: copyfile(COPYFILE_ALL) -> verify size -> delete original
+        var movedFiles = 0
+        var movedBytes: UInt64 = 0
+        var lastReport = Date.distantPast
+
+        for file in files {
+            let dstFile = destination.appendingPathComponent(file.relPath)
+            let parent = dstFile.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parent.path) {
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
+            if fm.fileExists(atPath: dstFile.path) {
+                try fm.removeItem(at: dstFile)
+            }
+
+            let rc = copyfile(
+                file.url.path,
+                dstFile.path,
+                nil,
+                copyfile_flags_t(COPYFILE_ALL | COPYFILE_NOFOLLOW)
+            )
+            guard rc == 0 else {
+                let errMsg = String(cString: strerror(errno))
+                throw VeilError.ioError("Failed copying \"\(file.relPath)\": \(errMsg)")
+            }
+
+            // Verify exact byte size before removing original
+            let dstAttrs = try fm.attributesOfItem(atPath: dstFile.path)
+            let dstSize = (dstAttrs[.size] as? NSNumber)?.uint64Value ?? 0
+            guard dstSize == file.size else {
+                try? fm.removeItem(at: dstFile)
+                throw VeilError.verificationFailed(
+                    "Size mismatch for \"\(file.relPath)\": expected \(file.size) bytes, wrote \(dstSize) bytes."
+                )
+            }
+
+            // Immediately free disk space on source volume
+            try fm.removeItem(at: file.url)
+
+            movedFiles += 1
+            movedBytes += file.size
+
+            let now = Date()
+            if now.timeIntervalSince(lastReport) >= 0.12 || movedFiles == files.count {
+                lastReport = now
+                onProgress?(min(movedBytes, totalBytes), movedFiles)
+            }
+        }
+
+        // 4. Clean up remaining empty subdirectories & ignored .DS_Store files inside source (bottom-up)
+        let sortedDirs = directories.sorted { $0.relPath.count > $1.relPath.count }
+        for dir in sortedDirs {
+            let ds = dir.url.appendingPathComponent(".DS_Store")
+            if fm.fileExists(atPath: ds.path) {
+                try? fm.removeItem(at: ds)
+            }
+            try? fm.removeItem(at: dir.url)
+        }
+        let rootDS = source.appendingPathComponent(".DS_Store")
+        if fm.fileExists(atPath: rootDS.path) {
+            try? fm.removeItem(at: rootDS)
+        }
+
+        return (movedFiles, movedBytes)
     }
 }
