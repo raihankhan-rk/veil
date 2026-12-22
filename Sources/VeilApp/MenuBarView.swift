@@ -146,7 +146,14 @@ struct MenuBarView: View {
                 Divider()
             }
 
-            if state.vaults.isEmpty {
+            if state.hasUnlockedVault {
+                searchBar
+                Divider()
+            }
+
+            if !state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.hasUnlockedVault {
+                searchResultsView
+            } else if state.vaults.isEmpty {
                 emptyState
             } else {
                 vaultList
@@ -337,6 +344,98 @@ struct MenuBarView: View {
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.09))
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+
+            TextField(
+                "Search unlocked folders...",
+                text: Binding(
+                    get: { state.searchQuery },
+                    set: { state.updateSearch(query: $0) }
+                )
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+
+            if state.isSearching {
+                ProgressView()
+                    .controlSize(.mini)
+            } else if !state.searchQuery.isEmpty {
+                Button {
+                    state.clearSearch()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.03))
+    }
+
+    private var searchResultsView: some View {
+        Group {
+            if state.searchResults.isEmpty && !state.isSearching {
+                VStack(spacing: 6) {
+                    Text("No matching files")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(state.searchResults) { item in
+                            HStack(spacing: 8) {
+                                Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(item.isDirectory ? Color.accentColor : .secondary)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.name)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .lineLimit(1)
+                                    Text("\(item.vaultName) / \(item.relativePath)")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+
+                                Spacer(minLength: 4)
+
+                                Button {
+                                    NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                                } label: {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 10.5))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help("Reveal in Finder")
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                NSWorkspace.shared.open(item.url)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(maxHeight: 240)
+            }
+        }
     }
 
     private var emptyState: some View {

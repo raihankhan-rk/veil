@@ -92,10 +92,7 @@ struct SettingsView: View {
             }
 
             Section("Spotlight & Raycast") {
-                Toggle("Allow Spotlight & Raycast search while unlocked", isOn: $state.settings.indexWhenUnlocked)
-                    .onChange(of: state.settings.indexWhenUnlocked) { _, _ in state.saveSettings() }
-
-                Text("When locked, files are unmounted and completely invisible to Spotlight, Raycast, and Finder global search.")
+                Text("Protected folders are always excluded from Spotlight, Raycast, and Finder global search to prevent accidental leaks. Use Veil's built-in search bar when a folder is unlocked.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

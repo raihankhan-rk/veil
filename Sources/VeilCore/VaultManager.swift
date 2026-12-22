@@ -336,18 +336,8 @@ public final class VaultManager: @unchecked Sendable {
         }
 
         try engine.attach(bundleURL: bundle, mountpoint: folderURL, passphrase: passphrase)
-
-        if loadSettings().indexWhenUnlocked {
-            SpotlightStealth.removeSpotlightExclusion(directory: folderURL)
-            // Trigger Spotlight indexing in the background so Spotlight & Raycast see unlocked files
-            DispatchQueue.global(qos: .utility).async {
-                _ = try? ProcessRunner.run(executable: "/usr/bin/mdutil", arguments: ["-i", "on", folderURL.path])
-                _ = try? ProcessRunner.run(executable: "/usr/bin/mdimport", arguments: [folderURL.path])
-            }
-        } else {
-            try SpotlightStealth.excludeFromSpotlight(directory: folderURL)
-            SpotlightStealth.disableVolumeIndexingBestEffort(mountpoint: folderURL)
-        }
+        try SpotlightStealth.excludeFromSpotlight(directory: folderURL)
+        SpotlightStealth.disableVolumeIndexingBestEffort(mountpoint: folderURL)
     }
 
     public func authenticateForUIReveal() async throws {

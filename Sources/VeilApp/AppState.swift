@@ -16,6 +16,20 @@ final class AppState: ObservableObject {
     @Published var githubTokenConfigured = false
     @Published var isVaultUIRevealed = false
     @Published var systemStats = SystemStatsSnapshot.capture()
+    @Published var searchQuery = ""
+    @Published var searchResults: [VaultSearchResult] = []
+    @Published var isSearching = false
+
+    struct VaultSearchResult: Identifiable, Equatable {
+        let id: String
+        let url: URL
+        let name: String
+        let relativePath: String
+        let vaultName: String
+        let isDirectory: Bool
+    }
+
+    private var searchTask: Task<Void, Never>?
 
     let vaultManager: VaultManager
     let updater: UpdaterController
@@ -77,6 +91,87 @@ final class AppState: ObservableObject {
 
     func hideVaultUI() {
         isVaultUIRevealed = false
+        clearSearch()
+    }
+
+    func clearSearch() {
+        searchTask?.cancel()
+        searchQuery = ""
+        searchResults = []
+        isSearching = false
+    }
+
+    func updateSearch(query: String) {
+        searchQuery = query
+        searchTask?.cancel()
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+
+        let unlockedVaults = vaults.filter { lockStates[$0.id] == .unlocked }
+        guard !unlockedVaults.isEmpty else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+
+        isSearching = true
+        let terms = trimmed.lowercased().split(separator: " ").map(String.init)
+
+        searchTask = Task.detached(priority: .userInitiated) {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+
+            var matches: [VaultSearchResult] = []
+            let fm = FileManager.default
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .nameKey]
+
+            for vault in unlockedVaults {
+                guard !Task.isCancelled else { return }
+                let rootURL = URL(fileURLWithPath: vault.folderPath, isDirectory: true)
+                let rootPath = rootURL.path
+                guard let enumerator = fm.enumerator(
+                    at: rootURL,
+                    includingPropertiesForKeys: Array(keys),
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                ) else { continue }
+
+                while let itemURL = enumerator.nextObject() as? URL {
+                    if Task.isCancelled { return }
+                    let name = itemURL.lastPathComponent
+                    let rel = itemURL.path.hasPrefix(rootPath + "/")
+                        ? String(itemURL.path.dropFirst(rootPath.count + 1))
+                        : name
+                    let haystack = rel.lowercased()
+                    if terms.allSatisfy({ haystack.contains($0) }) {
+                        let isDir = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                        matches.append(VaultSearchResult(
+                            id: itemURL.path,
+                            url: itemURL,
+                            name: name,
+                            relativePath: rel,
+                            vaultName: vault.displayName,
+                            isDirectory: isDir
+                        ))
+                        if matches.count >= 30 {
+                            break
+                        }
+                    }
+                }
+                if matches.count >= 30 { break }
+            }
+
+            let finalMatches = matches
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                self.searchResults = finalMatches
+                self.isSearching = false
+            }
+        }
     }
 
     func saveSettings() {

@@ -93,11 +93,11 @@ final class VaultEngineTests: XCTestCase {
         XCTAssertEqual(manager.lockState(for: record), .unlocked)
         XCTAssertEqual(mockAuth.lastReason, "Unlock \"PersonalNotes\"")
 
-        // Real files are back, decoy file is hidden behind the mount, and unlocked volume is Spotlight-searchable by default
+        // Real files are back, decoy file is hidden behind the mount, and Spotlight exclusion remains enforced
         XCTAssertEqual(try String(contentsOf: secretFile, encoding: .utf8), "SECRET-PASSPORT-9911")
         XCTAssertEqual(try String(contentsOf: nestedFile, encoding: .utf8), "year,amount\n2026,42000\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: decoyFile.path), "Decoy file should be overlaid while unlocked")
-        XCTAssertFalse(SpotlightStealth.hasSpotlightExclusion(directory: targetFolder))
+        XCTAssertTrue(SpotlightStealth.hasSpotlightExclusion(directory: targetFolder))
 
         // Write a new secret file while unlocked
         let addedFile = targetFolder.appendingPathComponent("keys.txt")
@@ -214,20 +214,6 @@ final class VaultEngineTests: XCTestCase {
         XCTAssertTrue(
             secretSearchLocked.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             "Spotlight/Raycast must NOT return files when locked. Found: \(secretSearchLocked.stdout)"
-        )
-
-        // Now test indexWhenUnlocked = true: removes .metadata_never_index while unlocked, retains when locked
-        settings.indexWhenUnlocked = true
-        try manager.saveSettings(settings)
-        try await manager.unlock(vaultID: record.id)
-        XCTAssertFalse(
-            SpotlightStealth.hasSpotlightExclusion(directory: secretFolder),
-            "Unlocked vault should allow Spotlight/Raycast indexing when indexWhenUnlocked is true"
-        )
-        try manager.lock(vaultID: record.id)
-        XCTAssertTrue(
-            SpotlightStealth.hasSpotlightExclusion(directory: secretFolder),
-            "Locked vault must remain excluded from Spotlight/Raycast"
         )
     }
 
