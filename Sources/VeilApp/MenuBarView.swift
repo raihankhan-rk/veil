@@ -8,7 +8,119 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var vaultPendingUnprotect: VaultRecord?
 
+    private var showCoverDisguise: Bool {
+        state.settings.disguiseMenuBarUI && !state.isVaultUIRevealed && !state.isEnrolling
+    }
+
     var body: some View {
+        Group {
+            if showCoverDisguise {
+                coverMonitorView
+            } else {
+                realVaultView
+            }
+        }
+        .frame(width: 340)
+        .onAppear {
+            state.refresh()
+        }
+        .onDisappear {
+            // Always snap back to Cover Mode when the popover closes
+            if state.settings.disguiseMenuBarUI {
+                state.hideVaultUI()
+            }
+        }
+    }
+
+    // MARK: - Disguised System Monitor View (Cover Mode)
+
+    private var coverMonitorView: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "gauge.with.dots.needle.33percent")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                Text("System Monitor")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Spacer()
+                Text(state.systemStats.thermalLabel)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                state.revealVaultUIWithAuth()
+            }
+            .onTapGesture(count: 1) {
+                if NSEvent.modifierFlags.contains(.option) {
+                    state.revealVaultUIWithAuth()
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 12) {
+                metricRow(title: "CPU Load", value: state.systemStats.cpuLoadString, fraction: nil)
+                metricRow(title: "Memory", value: state.systemStats.memoryUsedString, fraction: state.systemStats.memoryFraction)
+                metricRow(title: "Storage", value: state.systemStats.diskFreeString, fraction: state.systemStats.diskUsedFraction)
+                metricRow(title: "Uptime", value: state.systemStats.uptimeString, fraction: nil)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+
+            Divider()
+
+            HStack {
+                Button {
+                    state.refresh()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button("Quit") {
+                    state.lockAllSynchronouslyOnQuit()
+                    NSApplication.shared.terminate(nil)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+        }
+    }
+
+    private func metricRow(title: String, value: String, fraction: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(value)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.primary)
+            }
+            if let fraction {
+                ProgressView(value: fraction)
+                    .progressViewStyle(.linear)
+            }
+        }
+    }
+
+    // MARK: - Real Protected Folders View (After Touch ID)
+
+    private var realVaultView: some View {
         VStack(spacing: 0) {
             header
             Divider()
@@ -36,10 +148,6 @@ struct MenuBarView: View {
 
             Divider()
             footer
-        }
-        .frame(width: 340)
-        .onAppear {
-            state.refresh()
         }
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
             handleDrop(providers: providers)
@@ -78,6 +186,18 @@ struct MenuBarView: View {
                 .background(.quaternary, in: Capsule())
 
             Spacer()
+
+            if state.settings.disguiseMenuBarUI {
+                Button {
+                    state.hideVaultUI()
+                } label: {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Return to Cover Mode")
+            }
 
             if state.hasUnlockedVault {
                 Button {
@@ -337,7 +457,12 @@ struct MenuBarView: View {
             Spacer()
 
             Button {
-                state.updater.checkForUpdates()
+                if !state.githubTokenConfigured && state.settings.customAppcastURL.isEmpty {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "settings")
+                } else {
+                    state.updater.checkForUpdates()
+                }
             } label: {
                 Label("Update", systemImage: "arrow.triangle.2.circlepath")
                     .font(.system(size: 11.5))

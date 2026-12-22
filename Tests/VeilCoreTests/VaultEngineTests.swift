@@ -93,11 +93,11 @@ final class VaultEngineTests: XCTestCase {
         XCTAssertEqual(manager.lockState(for: record), .unlocked)
         XCTAssertEqual(mockAuth.lastReason, "Unlock \"PersonalNotes\"")
 
-        // Real files are back, decoy file is hidden behind the mount, and Spotlight sentinel is baked in
+        // Real files are back, decoy file is hidden behind the mount, and unlocked volume is Spotlight-searchable by default
         XCTAssertEqual(try String(contentsOf: secretFile, encoding: .utf8), "SECRET-PASSPORT-9911")
         XCTAssertEqual(try String(contentsOf: nestedFile, encoding: .utf8), "year,amount\n2026,42000\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: decoyFile.path), "Decoy file should be overlaid while unlocked")
-        XCTAssertTrue(SpotlightStealth.hasSpotlightExclusion(directory: targetFolder))
+        XCTAssertFalse(SpotlightStealth.hasSpotlightExclusion(directory: targetFolder))
 
         // Write a new secret file while unlocked
         let addedFile = targetFolder.appendingPathComponent("keys.txt")
@@ -166,6 +166,11 @@ final class VaultEngineTests: XCTestCase {
             try? FileManager.default.removeItem(at: controlFolder)
         }
 
+        // First test strict mode (indexWhenUnlocked = false): Spotlight excluded even while unlocked
+        var settings = manager.loadSettings()
+        settings.indexWhenUnlocked = false
+        try manager.saveSettings(settings)
+
         // Protect secretFolder while empty, then unlock it and create a file inside
         let record = try manager.protectFolder(at: secretFolder, lockImmediately: true)
         try await manager.unlock(vaultID: record.id)
@@ -210,6 +215,49 @@ final class VaultEngineTests: XCTestCase {
             secretSearchLocked.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             "Spotlight/Raycast must NOT return files when locked. Found: \(secretSearchLocked.stdout)"
         )
+
+        // Now test indexWhenUnlocked = true: removes .metadata_never_index while unlocked, retains when locked
+        settings.indexWhenUnlocked = true
+        try manager.saveSettings(settings)
+        try await manager.unlock(vaultID: record.id)
+        XCTAssertFalse(
+            SpotlightStealth.hasSpotlightExclusion(directory: secretFolder),
+            "Unlocked vault should allow Spotlight/Raycast indexing when indexWhenUnlocked is true"
+        )
+        try manager.lock(vaultID: record.id)
+        XCTAssertTrue(
+            SpotlightStealth.hasSpotlightExclusion(directory: secretFolder),
+            "Locked vault must remain excluded from Spotlight/Raycast"
+        )
+    }
+
+    func testPrivateReleaseProxyAgainstGitHub() async throws {
+        guard let token = ProcessInfo.processInfo.environment["VEIL_GITHUB_PAT"], !token.isEmpty else {
+            return
+        }
+        let proxy = PrivateReleaseProxy()
+        let appcastURL = try proxy.start(repo: "raihankhan-rk/veil", token: token)
+        defer { proxy.stop() }
+
+        let (xmlData, xmlResp) = try await URLSession.shared.data(from: appcastURL)
+        let xmlHTTP = try XCTUnwrap(xmlResp as? HTTPURLResponse)
+        XCTAssertEqual(xmlHTTP.statusCode, 200)
+        let xmlString = try XCTUnwrap(String(data: xmlData, encoding: .utf8))
+        XCTAssertTrue(xmlString.contains("<rss"), "Appcast should be valid RSS XML")
+        XCTAssertTrue(xmlString.contains("http://127.0.0.1:\(proxy.port)/asset/"), "Appcast enclosure URL should be rewritten to local proxy")
+
+        // Extract rewritten asset URL and verify downloading the private release ZIP succeeds (including 302 redirect)
+        let pattern = #"http://127\.0\.0\.1:\d+/asset/\d+"#
+        let regex = try NSRegularExpression(pattern: pattern)
+        let match = try XCTUnwrap(regex.firstMatch(in: xmlString, range: NSRange(xmlString.startIndex..., in: xmlString)))
+        let assetURLStr = String(xmlString[Range(match.range, in: xmlString)!])
+        let assetURL = try XCTUnwrap(URL(string: assetURLStr))
+
+        let (zipData, zipResp) = try await URLSession.shared.data(from: assetURL)
+        let zipHTTP = try XCTUnwrap(zipResp as? HTTPURLResponse)
+        XCTAssertEqual(zipHTTP.statusCode, 200)
+        XCTAssertGreaterThan(zipData.count, 100_000, "Downloaded Veil ZIP should be a real archive")
+        XCTAssertEqual(zipData.prefix(2), Data([0x50, 0x4B]), "Downloaded asset should start with ZIP magic bytes PK")
     }
 
     func testDirectoryMetricsIgnoresMacOSVolumeMetadata() throws {

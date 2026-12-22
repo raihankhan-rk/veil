@@ -38,6 +38,8 @@ public struct VeilSettings: Codable, Equatable, Sendable {
     public var lockOnQuit: Bool
     public var forceLockOnSystemEvents: Bool
     public var stealthMenuBarIcon: Bool
+    public var disguiseMenuBarUI: Bool
+    public var indexWhenUnlocked: Bool
     public var githubRepo: String
     public var customAppcastURL: String
 
@@ -48,6 +50,8 @@ public struct VeilSettings: Codable, Equatable, Sendable {
         lockOnQuit: Bool = true,
         forceLockOnSystemEvents: Bool = true,
         stealthMenuBarIcon: Bool = true,
+        disguiseMenuBarUI: Bool = true,
+        indexWhenUnlocked: Bool = true,
         githubRepo: String = "raihankhan-rk/veil",
         customAppcastURL: String = ""
     ) {
@@ -57,8 +61,24 @@ public struct VeilSettings: Codable, Equatable, Sendable {
         self.lockOnQuit = lockOnQuit
         self.forceLockOnSystemEvents = forceLockOnSystemEvents
         self.stealthMenuBarIcon = stealthMenuBarIcon
+        self.disguiseMenuBarUI = disguiseMenuBarUI
+        self.indexWhenUnlocked = indexWhenUnlocked
         self.githubRepo = githubRepo
         self.customAppcastURL = customAppcastURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        autoLockIdleMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockIdleMinutes) ?? 15
+        lockOnSleep = try c.decodeIfPresent(Bool.self, forKey: .lockOnSleep) ?? true
+        lockOnScreenLock = try c.decodeIfPresent(Bool.self, forKey: .lockOnScreenLock) ?? true
+        lockOnQuit = try c.decodeIfPresent(Bool.self, forKey: .lockOnQuit) ?? true
+        forceLockOnSystemEvents = try c.decodeIfPresent(Bool.self, forKey: .forceLockOnSystemEvents) ?? true
+        stealthMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .stealthMenuBarIcon) ?? true
+        disguiseMenuBarUI = try c.decodeIfPresent(Bool.self, forKey: .disguiseMenuBarUI) ?? true
+        indexWhenUnlocked = try c.decodeIfPresent(Bool.self, forKey: .indexWhenUnlocked) ?? true
+        githubRepo = try c.decodeIfPresent(String.self, forKey: .githubRepo) ?? "raihankhan-rk/veil"
+        customAppcastURL = try c.decodeIfPresent(String.self, forKey: .customAppcastURL) ?? ""
     }
 }
 

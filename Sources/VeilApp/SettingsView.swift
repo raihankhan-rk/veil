@@ -22,7 +22,7 @@ struct SettingsView: View {
                     Label("Updates", systemImage: "arrow.triangle.2.circlepath")
                 }
         }
-        .frame(width: 440, height: 320)
+        .frame(width: 480, height: 390)
         .padding(16)
     }
 
@@ -64,20 +64,25 @@ struct SettingsView: View {
 
     private var stealthTab: some View {
         Form {
-            Section("Menu Bar") {
+            Section("Menu Bar Disguise") {
+                Toggle("Disguise menu bar as System Monitor (Touch ID to reveal)", isOn: $state.settings.disguiseMenuBarUI)
+                    .onChange(of: state.settings.disguiseMenuBarUI) { _, _ in state.saveSettings() }
+
+                Text("Double-click \"System Monitor\" (or Option-click it) and authenticate with Touch ID to reveal your protected folders.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
                 Toggle("Use subtle monochrome dot icon", isOn: $state.settings.stealthMenuBarIcon)
                     .onChange(of: state.settings.stealthMenuBarIcon) { _, _ in state.saveSettings() }
             }
 
-            Section("How Stealth Works") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("• Locked folders look like ordinary macOS folders with no lock badge or warning dialog.")
-                    Text("• Any files placed inside a folder while it is locked act as harmless decoys and hide automatically when you unlock.")
-                    Text("• Spotlight, Raycast, and macOS global search are disabled via .metadata_never_index on both the encrypted volume and vault storage.")
-                    Text("• Unlocked volumes mount with -nobrowse so they never appear on your Desktop or Finder sidebar.")
-                }
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+            Section("Spotlight & Raycast") {
+                Toggle("Allow Spotlight & Raycast search while unlocked", isOn: $state.settings.indexWhenUnlocked)
+                    .onChange(of: state.settings.indexWhenUnlocked) { _, _ in state.saveSettings() }
+
+                Text("When locked, files are unmounted and completely invisible to Spotlight, Raycast, and Finder global search.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -112,24 +117,56 @@ struct SettingsView: View {
             }
 
             Section("Private GitHub Repo Feed") {
-                TextField("Repository (owner/repo)", text: $state.settings.githubRepo)
-                    .onSubmit { state.saveSettings() }
-                    .onChange(of: state.settings.githubRepo) { _, _ in state.saveSettings() }
-
-                HStack {
-                    SecureField(
-                        state.githubTokenConfigured ? "Token saved in Keychain (paste to replace)" : "GitHub PAT (read-only Contents)",
-                        text: $tokenInput
-                    )
-                    Button("Save") {
-                        state.saveGitHubToken(tokenInput)
-                        tokenInput = ""
-                    }
-                    .disabled(tokenInput.isEmpty && !state.githubTokenConfigured)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Repository (owner/repo)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("raihankhan-rk/veil", text: $state.settings.githubRepo)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: state.settings.githubRepo) { _, _ in state.saveSettings() }
                 }
 
-                TextField("Custom Appcast URL (optional override)", text: $state.settings.customAppcastURL)
-                    .onChange(of: state.settings.customAppcastURL) { _, _ in state.saveSettings() }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("GitHub PAT (Contents: Read-only)")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if state.githubTokenConfigured {
+                            Label("Saved in Keychain", systemImage: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.green)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        SecureField("Paste github_pat_... here", text: $tokenInput)
+                            .textFieldStyle(.roundedBorder)
+
+                        Button("Save") {
+                            state.saveGitHubToken(tokenInput)
+                            tokenInput = ""
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if state.githubTokenConfigured {
+                            Button("Clear") {
+                                state.saveGitHubToken("")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Custom Appcast URL (optional override)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("Leave blank to use private GitHub releases", text: $state.settings.customAppcastURL)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: state.settings.customAppcastURL) { _, _ in state.saveSettings() }
+                }
             }
         }
         .formStyle(.grouped)

@@ -14,6 +14,8 @@ final class AppState: ObservableObject {
     @Published var statusBanner: StatusBanner?
     @Published var busyAlertVault: (vault: VaultRecord, processes: [String])?
     @Published var githubTokenConfigured = false
+    @Published var isVaultUIRevealed = false
+    @Published var systemStats = SystemStatsSnapshot.capture()
 
     let vaultManager: VaultManager
     let updater: UpdaterController
@@ -58,6 +60,23 @@ final class AppState: ObservableObject {
         }
         lockStates = states
         githubTokenConfigured = vaultManager.hasGitHubToken()
+        systemStats = SystemStatsSnapshot.capture()
+    }
+
+    func revealVaultUIWithAuth() {
+        Task {
+            do {
+                try await vaultManager.authenticateForUIReveal()
+                isVaultUIRevealed = true
+                refresh()
+            } catch {
+                // Stay silently in Cover Mode if Touch ID is cancelled/failed
+            }
+        }
+    }
+
+    func hideVaultUI() {
+        isVaultUIRevealed = false
     }
 
     func saveSettings() {

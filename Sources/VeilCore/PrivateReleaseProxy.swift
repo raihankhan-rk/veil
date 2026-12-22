@@ -1,6 +1,25 @@
 import Foundation
 import Network
 
+/// Strips the `Authorization` header when GitHub redirects asset downloads
+/// from `api.github.com` to pre-signed S3/CDN URLs (`objects.githubusercontent.com`),
+/// which reject requests carrying both a pre-signed query string and a Bearer token.
+private final class RedirectStrippingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        if request.url?.host != task.originalRequest?.url?.host {
+            redirected.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(redirected)
+    }
+}
+
 /// Lightweight loopback-only (127.0.0.1) HTTP proxy that lets Sparkle 2 fetch
 /// `appcast.xml` and release archives from a **private** GitHub repository
 /// using a read-only GitHub Personal Access Token stored in macOS Keychain.
@@ -8,11 +27,15 @@ import Network
 public final class PrivateReleaseProxy: @unchecked Sendable {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.veil.private-release-proxy")
+    private let session: URLSession
     private var repo: String = ""
     private var token: String = ""
     public private(set) var port: UInt16 = 0
 
-    public init() {}
+    public init() {
+        let config = URLSessionConfiguration.ephemeral
+        self.session = URLSession(configuration: config, delegate: RedirectStrippingDelegate(), delegateQueue: nil)
+    }
 
     public func start(repo: String, token: String) throws -> URL {
         stop()
@@ -80,29 +103,30 @@ public final class PrivateReleaseProxy: @unchecked Sendable {
                 connection.cancel()
                 return
             }
+            let method = String(parts[0])
             let path = String(parts[1])
 
             Task {
-                await self.route(path: path, connection: connection)
+                await self.route(method: method, path: path, connection: connection)
             }
         }
     }
 
-    private func route(path: String, connection: NWConnection) async {
+    private func route(method: String, path: String, connection: NWConnection) async {
         do {
             if path == "/appcast.xml" {
                 let xml = try await fetchAndRewriteAppcast()
-                sendHTTP(connection: connection, status: "200 OK", contentType: "application/xml", body: xml)
+                sendHTTP(connection: connection, status: "200 OK", contentType: "application/xml", body: xml, headOnly: method == "HEAD")
             } else if path.hasPrefix("/asset/") {
                 let assetID = String(path.dropFirst("/asset/".count))
                 let data = try await downloadReleaseAsset(assetID: assetID)
-                sendHTTP(connection: connection, status: "200 OK", contentType: "application/octet-stream", body: data)
+                sendHTTP(connection: connection, status: "200 OK", contentType: "application/octet-stream", body: data, headOnly: method == "HEAD")
             } else {
-                sendHTTP(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+                sendHTTP(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8), headOnly: method == "HEAD")
             }
         } catch {
             let msg = Data("Proxy error: \(error.localizedDescription)".utf8)
-            sendHTTP(connection: connection, status: "502 Bad Gateway", contentType: "text/plain", body: msg)
+            sendHTTP(connection: connection, status: "502 Bad Gateway", contentType: "text/plain", body: msg, headOnly: method == "HEAD")
         }
     }
 
@@ -113,9 +137,10 @@ public final class PrivateReleaseProxy: @unchecked Sendable {
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Veil-Updater", forHTTPHeaderField: "User-Agent")
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw VeilError.ioError("GitHub Releases API returned an error.")
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            throw VeilError.ioError("GitHub Releases API returned HTTP \(code).")
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -135,7 +160,6 @@ public final class PrivateReleaseProxy: @unchecked Sendable {
             return rawAppcast
         }
 
-        // Rewrite any release asset download URLs to point through this local authenticated proxy
         for asset in assets {
             guard let name = asset["name"] as? String,
                   let assetID = asset["id"] as? Int,
@@ -157,17 +181,20 @@ public final class PrivateReleaseProxy: @unchecked Sendable {
         req.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
         req.setValue("Veil-Updater", forHTTPHeaderField: "User-Agent")
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw VeilError.ioError("Failed to download private release asset \(assetID).")
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            throw VeilError.ioError("Failed to download private release asset \(assetID) (HTTP \(code)).")
         }
         return data
     }
 
-    private func sendHTTP(connection: NWConnection, status: String, contentType: String, body: Data) {
+    private func sendHTTP(connection: NWConnection, status: String, contentType: String, body: Data, headOnly: Bool) {
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var response = Data(header.utf8)
-        response.append(body)
+        if !headOnly {
+            response.append(body)
+        }
         connection.send(content: response, completion: .contentProcessed { _ in
             connection.cancel()
         })

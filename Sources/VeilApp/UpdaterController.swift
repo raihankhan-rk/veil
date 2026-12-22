@@ -69,6 +69,16 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
             startUpdaterIfPossible()
         }
         guard isStarted else { return }
+
+        let settings = vaultManager.loadSettings()
+        let hasCustom = !settings.customAppcastURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasToken = vaultManager.hasGitHubToken()
+        if !hasCustom && !hasToken {
+            updaterStatusMessage = "Paste your GitHub PAT in Settings → Updates first to fetch private releases."
+            return
+        }
+
+        updaterStatusMessage = nil
         prepareFeedProxyIfNeeded()
         updaterController.checkForUpdates(nil)
     }
