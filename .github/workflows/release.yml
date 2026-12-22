@@ -33,7 +33,6 @@ jobs:
       - name: Prepare Sparkle EdDSA signing key
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
-          SPARKLE_ED_PUBLIC_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY }}
         run: |
           if [[ -n "$SPARKLE_ED_PRIVATE_KEY" ]]; then
             printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle_ed_private.key"
@@ -44,7 +43,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build }}
-          PUBLIC_ED_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY }}
+          PUBLIC_ED_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY || 'owW33n51moZz4XzBMGpw5k6ipx1rmdreFEuqtmit05I=' }}
           DOWNLOAD_BASE_URL: https://github.com/${{ github.repository }}/releases/download/v${{ steps.meta.outputs.version }}
         run: |
           chmod +x scripts/build-app.sh scripts/build-release.sh
