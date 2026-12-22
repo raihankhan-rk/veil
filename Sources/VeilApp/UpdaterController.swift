@@ -7,9 +7,15 @@ import VeilCore
 public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDelegate {
     @Published public var canCheckForUpdates = false
     @Published public var updaterStatusMessage: String?
+    @Published public var availableUpdateVersion: String?
     @Published public var automaticallyChecksForUpdates: Bool {
         didSet {
             updaterController.updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+        }
+    }
+    @Published public var automaticallyDownloadsUpdates: Bool {
+        didSet {
+            updaterController.updater.automaticallyDownloadsUpdates = automaticallyDownloadsUpdates
         }
     }
 
@@ -20,7 +26,8 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
 
     public init(vaultManager: VaultManager) {
         self.vaultManager = vaultManager
-        self.automaticallyChecksForUpdates = false
+        self.automaticallyChecksForUpdates = true
+        self.automaticallyDownloadsUpdates = false
         super.init()
 
         // Start manually inside do/catch so read-only DMGs or App Translocation never pop up
@@ -53,10 +60,19 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
             isStarted = true
             updaterStatusMessage = nil
             automaticallyChecksForUpdates = updaterController.updater.automaticallyChecksForUpdates
+            automaticallyDownloadsUpdates = updaterController.updater.automaticallyDownloadsUpdates
 
             updaterController.updater.publisher(for: \.canCheckForUpdates)
                 .receive(on: DispatchQueue.main)
                 .assign(to: &$canCheckForUpdates)
+
+            // Silent background check shortly after launch so the "Update available" pill lights up automatically
+            if automaticallyChecksForUpdates {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    self?.checkForUpdatesInBackground()
+                }
+            }
         } catch {
             isStarted = false
             canCheckForUpdates = false
@@ -69,14 +85,6 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
             startUpdaterIfPossible()
         }
         guard isStarted else { return }
-
-        let settings = vaultManager.loadSettings()
-        let hasCustom = !settings.customAppcastURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasToken = vaultManager.hasGitHubToken()
-        if !hasCustom && !hasToken {
-            updaterStatusMessage = "Paste your GitHub PAT in Settings → Updates first to fetch private releases."
-            return
-        }
 
         updaterStatusMessage = nil
         prepareFeedProxyIfNeeded()
@@ -91,11 +99,6 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
 
     private func prepareFeedProxyIfNeeded() {
         let settings = vaultManager.loadSettings()
-        if !settings.customAppcastURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            privateProxy.stop()
-            return
-        }
-
         if let token = vaultManager.loadGitHubToken(),
            !token.isEmpty,
            !settings.githubRepo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -108,16 +111,24 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
     // MARK: - SPUUpdaterDelegate
 
     nonisolated public func feedURLString(for updater: SPUUpdater) -> String? {
-        let settings = vaultManager.loadSettings()
-        let custom = settings.customAppcastURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty {
-            return custom
-        }
         let port = privateProxy.port
         if port > 0 {
             return "http://127.0.0.1:\(port)/appcast.xml"
         }
         return Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String
+    }
+
+    nonisolated public func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        let version = item.displayVersionString
+        Task { @MainActor in
+            self.availableUpdateVersion = version
+        }
+    }
+
+    nonisolated public func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        Task { @MainActor in
+            self.availableUpdateVersion = nil
+        }
     }
 
     nonisolated public func updaterWillRelaunchApplication(_ updater: SPUUpdater) {

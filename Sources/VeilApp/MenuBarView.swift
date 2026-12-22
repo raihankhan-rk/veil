@@ -5,8 +5,14 @@ import VeilCore
 
 struct MenuBarView: View {
     @ObservedObject var state: AppState
+    @ObservedObject var updater: UpdaterController
     @Environment(\.openWindow) private var openWindow
     @State private var vaultPendingUnprotect: VaultRecord?
+
+    init(state: AppState) {
+        self.state = state
+        self.updater = state.updater
+    }
 
     private var showCoverDisguise: Bool {
         state.settings.disguiseMenuBarUI && !state.isVaultUIRevealed && !state.isEnrolling
@@ -178,12 +184,32 @@ struct MenuBarView: View {
         HStack(spacing: 8) {
             Text("Veil")
                 .font(.system(size: 14, weight: .semibold))
-            Text("v\(state.appVersion)")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(.quaternary, in: Capsule())
+
+            if let newVersion = updater.availableUpdateVersion {
+                Button {
+                    updater.checkForUpdates()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 9.5))
+                        Text("v\(newVersion)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Update available: v\(newVersion) — click to install")
+            } else {
+                Text("v\(state.appVersion)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+            }
 
             Spacer()
 
@@ -457,19 +483,21 @@ struct MenuBarView: View {
             Spacer()
 
             Button {
-                if !state.githubTokenConfigured && state.settings.customAppcastURL.isEmpty {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "settings")
-                } else {
-                    state.updater.checkForUpdates()
-                }
+                updater.checkForUpdates()
             } label: {
-                Label("Update", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 11.5))
+                HStack(spacing: 4) {
+                    Label("Update", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 11.5))
+                    if updater.availableUpdateVersion != nil {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                    }
+                }
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .disabled(!state.updater.canCheckForUpdates)
+            .foregroundStyle(updater.availableUpdateVersion != nil ? Color.accentColor : .secondary)
+            .disabled(!updater.canCheckForUpdates)
             .help("Check for one-click updates")
 
             Divider()
