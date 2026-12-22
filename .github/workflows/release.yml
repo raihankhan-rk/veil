@@ -1,0 +1,65 @@
+name: Release Veil
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (e.g. 1.0.1)"
+        required: true
+
+jobs:
+  release:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          BUILD_NUM="${GITHUB_RUN_NUMBER}"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Sparkle EdDSA signing key
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          SPARKLE_ED_PUBLIC_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY }}
+        run: |
+          if [[ -n "$SPARKLE_ED_PRIVATE_KEY" ]]; then
+            printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle_ed_private.key"
+            chmod 600 "$RUNNER_TEMP/sparkle_ed_private.key"
+          fi
+
+      - name: Build and sign Veil release
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+          PUBLIC_ED_KEY: ${{ secrets.SPARKLE_ED_PUBLIC_KEY }}
+          DOWNLOAD_BASE_URL: https://github.com/${{ github.repository }}/releases/download/v${{ steps.meta.outputs.version }}
+        run: |
+          chmod +x scripts/build-app.sh scripts/build-release.sh
+          if [[ -f "$RUNNER_TEMP/sparkle_ed_private.key" ]]; then
+            ED_PRIVATE_KEY_FILE="$RUNNER_TEMP/sparkle_ed_private.key" ./scripts/build-release.sh
+          else
+            ./scripts/build-release.sh
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          name: Veil v${{ steps.meta.outputs.version }}
+          files: |
+            dist/Veil-${{ steps.meta.outputs.version }}.zip
+            dist/Veil-${{ steps.meta.outputs.version }}.dmg
+            dist/appcast.xml

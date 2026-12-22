@@ -1,0 +1,13 @@
+.build/
+.swiftpm/
+dist/
+build/
+*.xcodeproj
+*.xcworkspace
+.DS_Store
+*.sparsebundle
+*.dmg
+*.zip
+*.pem
+*.key
+.env
