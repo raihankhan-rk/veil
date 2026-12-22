@@ -4,8 +4,6 @@ import VeilCore
 struct SettingsView: View {
     @ObservedObject var state: AppState
     @ObservedObject var updater: UpdaterController
-    @State private var tokenInput = ""
-    @State private var showPrivateAccess = false
 
     init(state: AppState) {
         self.state = state
@@ -29,7 +27,7 @@ struct SettingsView: View {
                     Label("Updates", systemImage: "arrow.triangle.2.circlepath")
                 }
         }
-        .frame(width: 470, height: 360)
+        .frame(width: 470, height: 320)
         .padding(16)
     }
 
@@ -154,44 +152,6 @@ struct SettingsView: View {
                     Text(status)
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
-                }
-            }
-
-            Section {
-                DisclosureGroup("Private repo access (not needed once public)", isExpanded: $showPrivateAccess) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("GitHub PAT (Contents: Read-only)")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if state.githubTokenConfigured {
-                                Label("Saved in Keychain", systemImage: "checkmark.circle.fill")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.green)
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            SecureField("Paste github_pat_... here", text: $tokenInput)
-                                .textFieldStyle(.roundedBorder)
-
-                            Button("Save") {
-                                state.saveGitHubToken(tokenInput)
-                                tokenInput = ""
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                            if state.githubTokenConfigured {
-                                Button("Clear") {
-                                    state.saveGitHubToken("")
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
                 }
             }
         }

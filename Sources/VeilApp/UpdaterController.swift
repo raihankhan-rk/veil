@@ -20,7 +20,6 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
     }
 
     private var updaterController: SPUStandardUpdaterController!
-    private let privateProxy = PrivateReleaseProxy()
     private let vaultManager: VaultManager
     private var isStarted = false
 
@@ -50,12 +49,11 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
 
         let path = bundleURL.path
         if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") {
-            updaterStatusMessage = "Move Veil.app to /Applications to enable one-click updates."
+            updaterStatusMessage = "Move Veil.app to /Applications to enable automatic updates."
             return
         }
 
         do {
-            prepareFeedProxyIfNeeded()
             try updaterController.updater.start()
             isStarted = true
             updaterStatusMessage = nil
@@ -87,36 +85,15 @@ public final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDele
         guard isStarted else { return }
 
         updaterStatusMessage = nil
-        prepareFeedProxyIfNeeded()
         updaterController.checkForUpdates(nil)
     }
 
     public func checkForUpdatesInBackground() {
         guard isStarted else { return }
-        prepareFeedProxyIfNeeded()
         updaterController.updater.checkForUpdatesInBackground()
     }
 
-    private func prepareFeedProxyIfNeeded() {
-        let settings = vaultManager.loadSettings()
-        if let token = vaultManager.loadGitHubToken(),
-           !token.isEmpty,
-           !settings.githubRepo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            _ = try? privateProxy.start(repo: settings.githubRepo, token: token)
-        } else {
-            privateProxy.stop()
-        }
-    }
-
     // MARK: - SPUUpdaterDelegate
-
-    nonisolated public func feedURLString(for updater: SPUUpdater) -> String? {
-        let port = privateProxy.port
-        if port > 0 {
-            return "http://127.0.0.1:\(port)/appcast.xml"
-        }
-        return Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String
-    }
 
     nonisolated public func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         let version = item.displayVersionString
